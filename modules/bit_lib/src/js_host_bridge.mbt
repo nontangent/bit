@@ -16,18 +16,6 @@ fn js_make_host_fs(host_id : Int32) -> LibJsHostFs {
 }
 
 ///|
-/// A `FixedArray` rather than an `Array`: `Array` is deprecated at the JS FFI
-/// boundary, and a `FixedArray[Byte]` arrives as a `Uint8Array`, which the
-/// bridge's `Uint8Array.from` reads exactly as it read the plain array.
-fn js_bytes_to_fixedarray(bytes : Bytes) -> FixedArray[Byte] {
-  let out = FixedArray::make(bytes.length(), b'\x00')
-  for i in 0..<bytes.length() {
-    out[i] = bytes[i]
-  }
-  out
-}
-
-///|
 fn js_host_error_message() -> String {
   lib_js_host_last_error()
 }
@@ -48,7 +36,7 @@ extern "js" fn lib_js_host_last_error() -> String =
 extern "js" fn lib_js_host_write_file(
   host_id : Int32,
   path : String,
-  content : FixedArray[Byte],
+  content : Bytes,
 ) -> String? =
   #| (hostId, path, content) => {
   #|   const state = globalThis.__bitGitJsState ??= { nextHostId: 1, hosts: new Map() };
@@ -60,7 +48,9 @@ extern "js" fn lib_js_host_write_file(
   #|     return 'bit-git js host.writeFile(path, bytes) is required';
   #|   }
   #|   try {
-  #|     host.writeFile(path, Uint8Array.from(content ?? []));
+  #|     host.writeFile(path, ArrayBuffer.isView(content)
+  #|       ? content
+  #|       : Uint8Array.from(content ?? []));
   #|     return undefined;
   #|   } catch (error) {
   #|     return String(error?.message ?? error);
@@ -157,7 +147,7 @@ extern "js" fn lib_js_host_remove_dir(
 extern "js" fn lib_js_host_read_file(
   host_id : Int32,
   path : String,
-) -> FixedArray[Byte]? =
+) -> Bytes? =
   #| (hostId, path) => {
   #|   const state = globalThis.__bitGitJsState ??= { nextHostId: 1, hosts: new Map() };
   #|   const host = state.hosts.get(hostId);
@@ -172,10 +162,10 @@ extern "js" fn lib_js_host_read_file(
   #|   try {
   #|     const value = host.readFile(path);
   #|     if (value instanceof Uint8Array) {
-  #|       return Uint8Array.from(value);
+  #|       return value;
   #|     }
   #|     if (value instanceof ArrayBuffer) {
-  #|       return new Uint8Array(value.slice(0));
+  #|       return new Uint8Array(value);
   #|     }
   #|     if (Array.isArray(value)) {
   #|       return Uint8Array.from(value, (item) => Number(item) & 0xff);
@@ -451,10 +441,7 @@ pub fn js_host_read_string(
   path : String,
 ) -> Result[String, String] {
   match lib_js_host_read_file(host_id, path) {
-    Some(bytes) => {
-      let content = Bytes::from_array(bytes)
-      Ok(@utf8.decode_lossy(content[:]))
-    }
+    Some(content) => Ok(@utf8.decode_lossy(content[:]))
     None => Err(js_host_error_message())
   }
 }
@@ -469,8 +456,7 @@ impl @bit.FileSystem for LibJsHostFs with fn mkdir_p(self, path) {
 
 ///|
 impl @bit.FileSystem for LibJsHostFs with fn write_file(self, path, content) {
-  match
-    lib_js_host_write_file(self.host_id, path, js_bytes_to_fixedarray(content)) {
+  match lib_js_host_write_file(self.host_id, path, content) {
     Some(error) => raise @bit.GitError::IoError(error)
     None => ()
   }
@@ -503,7 +489,7 @@ impl @bit.FileSystem for LibJsHostFs with fn remove_dir(self, path) {
 ///|
 impl @bit.RepoFileSystem for LibJsHostFs with fn read_file(self, path) {
   match lib_js_host_read_file(self.host_id, path) {
-    Some(content) => Bytes::from_array(content)
+    Some(content) => content
     None => raise @bit.GitError::IoError(js_host_error_message())
   }
 }
