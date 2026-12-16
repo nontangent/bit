@@ -93,9 +93,44 @@ fn js_set_host_worktree_probe(host_id : Int) -> Unit {
       },
       fn(_path : String) { None },
       entry_meta_sync=sync_meta,
+      readdir_typed=fn(path) { js_host_readdir_typed(host_id, path) },
     ),
   )
 }
+
+///|
+/// Directory listing with d_type (4 = dir, 8 = file, 10 = symlink) from the
+/// host, so the worktree walk does not stat every entry to learn its kind.
+fn js_host_readdir_typed(host_id : Int, path : String) -> Array[(String, Int)]? {
+  match lib_js_host_readdir_typed(host_id, path) {
+    None => None
+    Some(rows) =>
+      Some(
+        rows.map(fn(row) {
+          let sep = row.find(":").unwrap()
+          let kind = @string.parse_int(row[:sep]) catch { _ => 0 }
+          (row[sep + 1:].to_owned(), kind)
+        }),
+      )
+  }
+}
+
+///|
+extern "js" fn lib_js_host_readdir_typed(
+  host_id : Int,
+  path : String,
+) -> Array[String]? =
+  #| (hostId, path) => {
+  #|   const state = globalThis.__bitGitJsState ??= { nextHostId: 1, hosts: new Map() };
+  #|   const host = state.hosts.get(hostId);
+  #|   if (!host) throw new Error(`bit-git js host ${hostId} not found`);
+  #|   if (typeof host.readdirTyped !== 'function') {
+  #|     throw new Error('bit-git js host.readdirTyped(path) is required (returns [[name, d_type], ...] or null)');
+  #|   }
+  #|   const rows = host.readdirTyped(path);
+  #|   if (rows == null) return { $tag: 0 };
+  #|   return { $tag: 1, _0: Array.from(rows, ([name, kind]) => `${Number(kind)}:${name}`) };
+  #| }
 
 ///|
 extern "js" fn lib_js_host_stat(host_id : Int, path : String) -> Array[Int]? =
@@ -487,6 +522,14 @@ extern "js" fn lib_js_create_memory_host() -> Int =
   #|         if (!content) return null;
   #|         const [seconds, nanoseconds] = mtimes.get(normalized);
   #|         return [0o100644, content.length, seconds, nanoseconds];
+  #|       },
+  #|       readdirTyped(path) {
+  #|         const normalized = normalizePath(path);
+  #|         if (!dirs.has(normalized)) return null;
+  #|         return this.readdir(normalized).map((name) => {
+  #|           const child = normalized === '/' ? `/${name}` : `${normalized}/${name}`;
+  #|           return [name, dirs.has(child) ? 4 : 8];
+  #|         });
   #|       },
   #|       mtime(path) {
   #|         const normalized = normalizePath(path);
