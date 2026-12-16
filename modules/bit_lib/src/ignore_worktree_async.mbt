@@ -27,14 +27,8 @@ async fn walk_dir_async(
   out : Array[String],
 ) -> Unit raise @bit.GitError {
   let dir = if rel == "" { root } else { @bit.join_path(root, rel) }
-  // Skip submodules (directories containing .git/.bit file or directory)
-  if rel != "" {
-    let dot_git_marker = @bit.join_path(dir, ".git")
-    let bit_marker = @bit.join_path(dir, ".bit")
-    if fs.is_file(dot_git_marker) || fs.is_file(bit_marker) {
-      return ()
-    }
-  }
+  // Submodules (directories containing a .git/.bit entry) are skipped by the
+  // walkers below from the directory listing, so no per-directory stat here.
   // Use native readdir_typed if available to avoid per-entry stat syscalls
   let typed = @bitio.readdir_typed(dir)
   match typed {
