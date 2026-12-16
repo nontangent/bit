@@ -9,6 +9,8 @@ export interface BitBackend {
   isDir(path: string): boolean;
   isFile(path: string): boolean;
   mtime(path: string): [number, number];
+  /** [mode, size, mtime seconds, mtime nanoseconds]; null when the path is not a regular file. */
+  stat(path: string): [number, number, number, number] | null;
 }
 
 export type BitHost = BitBackend;

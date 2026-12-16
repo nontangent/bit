@@ -12,8 +12,108 @@ fn LibJsHostFs::new(host_id : Int) -> LibJsHostFs {
 
 ///|
 fn js_make_host_fs(host_id : Int) -> LibJsHostFs {
+  js_set_host_worktree_probe(host_id)
   LibJsHostFs::new(host_id)
 }
+
+///|
+/// Worktree stat for the JS backend comes from the host (`host.stat(path)`).
+/// Without it `status` cannot tell unchanged files apart and `add` writes
+/// mtime 0 into the index, so every status re-reads and re-hashes every file.
+fn js_host_entry_meta(host_id : Int, path : String) -> @bitio.WorktreeEntryMeta? {
+  match lib_js_host_stat(host_id, path) {
+    None => None
+    Some(v) =>
+      Some(
+        @bitio.WorktreeEntryMeta::new(
+          @bitio.WorktreeKindMeta::regular(),
+          v[0],
+          Some(v[1]),
+          Some(v[2]),
+          Some(v[3]),
+        ),
+      )
+  }
+}
+
+///|
+/// mtime of the index file itself. A worktree file whose mtime is not older
+/// than this may have changed within the same tick the index was written
+/// ("racily clean"), so its stat cannot be trusted.
+fn js_index_stamp(fs : LibJsHostFs, git_dir : String) -> (Int, Int) {
+  match lib_js_host_stat(fs.host_id, join_path(git_dir, "index")) {
+    Some(v) => (v[2], v[3])
+    None => (0, 0)
+  }
+}
+
+///|
+/// True when the worktree file's mode, size and mtime equal the index entry
+/// and the entry is not racily clean, so its content need not be re-hashed.
+fn js_stat_unchanged(
+  host_id : Int,
+  abs_path : String,
+  entry : IndexEntry,
+  index_stamp : (Int, Int),
+) -> Bool {
+  if entry.mtime_sec == 0 && entry.mtime_nsec == 0 {
+    return false
+  }
+  match js_host_entry_meta(host_id, abs_path) {
+    Some(
+      { mode, size: Some(size), mtime_sec: Some(sec), mtime_nsec: Some(nsec), .. }
+    ) => {
+      let (stamp_sec, stamp_nsec) = index_stamp
+      let racy = sec > stamp_sec || (sec == stamp_sec && nsec >= stamp_nsec)
+      !racy &&
+      mode == entry.mode &&
+      size == entry.size &&
+      sec == entry.mtime_sec &&
+      nsec == entry.mtime_nsec
+    }
+    _ => false
+  }
+}
+
+///|
+fn js_set_host_worktree_probe(host_id : Int) -> Unit {
+  let sync_meta : (&@bit.RepoFileSystem, String) -> @bitio.WorktreeEntryMeta? = fn(
+    _fs,
+    abs_path,
+  ) {
+    js_host_entry_meta(host_id, abs_path)
+  }
+  @bitio.set_worktree_probe(
+    @bitio.WorktreeProbeProvider::new(
+      fn(
+        _fs : &@bit.RepoFileSystem,
+        abs_path : String,
+      ) -> @bitio.WorktreeEntryMeta? noraise {
+        js_host_entry_meta(host_id, abs_path)
+      },
+      fn(_path : String) { None },
+      entry_meta_sync=sync_meta,
+    ),
+  )
+}
+
+///|
+extern "js" fn lib_js_host_stat(host_id : Int, path : String) -> Array[Int]? =
+  #| (hostId, path) => {
+  #|   const state = globalThis.__bitGitJsState ??= { nextHostId: 1, hosts: new Map() };
+  #|   const host = state.hosts.get(hostId);
+  #|   if (!host) throw new Error(`bit-git js host ${hostId} not found`);
+  #|   if (typeof host.stat !== 'function') {
+  #|     throw new Error('bit-git js host.stat(path) is required (returns [mode, size, seconds, nanoseconds] or null)');
+  #|   }
+  #|   const value = host.stat(path);
+  #|   if (value == null) return { $tag: 0 };
+  #|   const out = Array.isArray(value) && value.length === 4 ? value.map(Number) : null;
+  #|   if (!out || !out.every(Number.isInteger)) {
+  #|     throw new Error(`bit-git js host.stat(path) must return [mode, size, seconds, nanoseconds] or null: ${path}`);
+  #|   }
+  #|   return { $tag: 1, _0: out };
+  #| }
 
 ///|
 fn js_host_error_message() -> String {
@@ -380,6 +480,13 @@ extern "js" fn lib_js_create_memory_host() -> Int =
   #|       },
   #|       isFile(path) {
   #|         return files.has(normalizePath(path));
+  #|       },
+  #|       stat(path) {
+  #|         const normalized = normalizePath(path);
+  #|         const content = files.get(normalized);
+  #|         if (!content) return null;
+  #|         const [seconds, nanoseconds] = mtimes.get(normalized);
+  #|         return [0o100644, content.length, seconds, nanoseconds];
   #|       },
   #|       mtime(path) {
   #|         const normalized = normalizePath(path);

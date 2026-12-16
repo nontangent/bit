@@ -132,7 +132,8 @@ const isBackendObject = (value) => (
   typeof value.readdir === "function" &&
   typeof value.isDir === "function" &&
   typeof value.isFile === "function" &&
-  typeof value.mtime === "function"
+  typeof value.mtime === "function" &&
+  typeof value.stat === "function"
 );
 
 const isTransportObject = (value) => (
@@ -623,6 +624,13 @@ const createMemoryBackendImpl = () => {
     },
     isFile(path) {
       return files.has(normalizePath(path));
+    },
+    stat(path) {
+      const normalized = normalizePath(path);
+      const content = files.get(normalized);
+      if (!content) return null;
+      const [seconds, nanoseconds] = mtimes.get(normalized);
+      return [0o100644, content.length, seconds, nanoseconds];
     },
     mtime(path) {
       const normalized = normalizePath(path);
