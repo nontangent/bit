@@ -11,6 +11,8 @@ export interface BitBackend {
   mtime(path: string): [number, number];
   /** [mode, size, mtime seconds, mtime nanoseconds]; null when the path is not a regular file. */
   stat(path: string): [number, number, number, number] | null;
+  /** [name, d_type] per entry (4 = dir, 8 = file, 10 = symlink); null when the path is not a directory. */
+  readdirTyped(path: string): Array<[string, number]> | null;
 }
 
 export type BitHost = BitBackend;

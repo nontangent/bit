@@ -133,7 +133,8 @@ const isBackendObject = (value) => (
   typeof value.isDir === "function" &&
   typeof value.isFile === "function" &&
   typeof value.mtime === "function" &&
-  typeof value.stat === "function"
+  typeof value.stat === "function" &&
+  typeof value.readdirTyped === "function"
 );
 
 const isTransportObject = (value) => (
@@ -624,6 +625,14 @@ const createMemoryBackendImpl = () => {
     },
     isFile(path) {
       return files.has(normalizePath(path));
+    },
+    readdirTyped(path) {
+      const normalized = normalizePath(path);
+      if (!dirs.has(normalized)) return null;
+      return this.readdir(normalized).map((name) => {
+        const child = normalized === "/" ? `/${name}` : `${normalized}/${name}`;
+        return [name, dirs.has(child) ? 4 : 8];
+      });
     },
     stat(path) {
       const normalized = normalizePath(path);
