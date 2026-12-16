@@ -1228,6 +1228,7 @@ fn js_status_impl(host_id : Int32, root : String) -> Result[Status, String] {
     for entry in entries {
       index_map[entry.path] = entry
     }
+    let index_stamp = js_index_stamp(fs, git_dir)
     let files = list_working_files(fs, root)
     files.sort()
     let visited : Map[String, Bool] = Map([])
@@ -1238,6 +1239,9 @@ fn js_status_impl(host_id : Int32, root : String) -> Result[Status, String] {
       match index_map.get(rel_path) {
         Some(index_entry) => {
           let abs_path = join_path(root, rel_path)
+          if js_stat_unchanged(host_id, abs_path, index_entry, index_stamp) {
+            continue
+          }
           let content = (fs as &@bit.RepoFileSystem).read_file(abs_path) catch {
             _ => continue
           }
