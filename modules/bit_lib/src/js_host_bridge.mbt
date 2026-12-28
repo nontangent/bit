@@ -11,7 +11,7 @@ fn LibJsHostFs::new(host_id : Int32) -> LibJsHostFs {
 }
 
 ///|
-fn js_make_host_fs(host_id : Int) -> LibJsHostFs {
+fn js_make_host_fs(host_id : Int32) -> LibJsHostFs {
   js_set_host_worktree_probe(host_id)
   LibJsHostFs::new(host_id)
 }
@@ -20,7 +20,7 @@ fn js_make_host_fs(host_id : Int) -> LibJsHostFs {
 /// Worktree stat for the JS backend comes from the host (`host.stat(path)`).
 /// Without it `status` cannot tell unchanged files apart and `add` writes
 /// mtime 0 into the index, so every status re-reads and re-hashes every file.
-fn js_host_entry_meta(host_id : Int, path : String) -> @bitio.WorktreeEntryMeta? {
+fn js_host_entry_meta(host_id : Int32, path : String) -> @bitio.WorktreeEntryMeta? {
   match lib_js_host_stat(host_id, path) {
     None => None
     Some(v) =>
@@ -51,7 +51,7 @@ fn js_index_stamp(fs : LibJsHostFs, git_dir : String) -> (Int, Int) {
 /// True when the worktree file's mode, size and mtime equal the index entry
 /// and the entry is not racily clean, so its content need not be re-hashed.
 fn js_stat_unchanged(
-  host_id : Int,
+  host_id : Int32,
   abs_path : String,
   entry : IndexEntry,
   index_stamp : (Int, Int),
@@ -76,7 +76,22 @@ fn js_stat_unchanged(
 }
 
 ///|
-fn js_set_host_worktree_probe(host_id : Int) -> Unit {
+/// Host whose stat/readdir the process-wide worktree probe currently uses.
+let js_probe_host : Ref[Int32?] = { val: None }
+
+///|
+/// Uninstall the probe of a destroyed host, so later file system operations
+/// do not call into a host that no longer exists.
+fn js_clear_host_worktree_probe(host_id : Int32) -> Unit {
+  if js_probe_host.val == Some(host_id) {
+    js_probe_host.val = None
+    @bitio.set_worktree_probe(@bitio.WorktreeProbeProvider::none())
+  }
+}
+
+///|
+fn js_set_host_worktree_probe(host_id : Int32) -> Unit {
+  js_probe_host.val = Some(host_id)
   let sync_meta : (&@bit.RepoFileSystem, String) -> @bitio.WorktreeEntryMeta? = fn(
     _fs,
     abs_path,
@@ -101,12 +116,13 @@ fn js_set_host_worktree_probe(host_id : Int) -> Unit {
 ///|
 /// Directory listing with d_type (4 = dir, 8 = file, 10 = symlink) from the
 /// host, so the worktree walk does not stat every entry to learn its kind.
-fn js_host_readdir_typed(host_id : Int, path : String) -> Array[(String, Int)]? {
+fn js_host_readdir_typed(host_id : Int32, path : String) -> Array[(String, Int)]? {
   match lib_js_host_readdir_typed(host_id, path) {
     None => None
     Some(rows) =>
       Some(
-        rows.map(fn(row) {
+        Array::makei(rows.length(), fn(i) {
+          let row = rows[i]
           let sep = row.find(":").unwrap()
           let kind = @string.parse_int(row[:sep]) catch { _ => 0 }
           (row[sep + 1:].to_owned(), kind)
@@ -117,9 +133,9 @@ fn js_host_readdir_typed(host_id : Int, path : String) -> Array[(String, Int)]? 
 
 ///|
 extern "js" fn lib_js_host_readdir_typed(
-  host_id : Int,
+  host_id : Int32,
   path : String,
-) -> Array[String]? =
+) -> FixedArray[String]? =
   #| (hostId, path) => {
   #|   const state = globalThis.__bitGitJsState ??= { nextHostId: 1, hosts: new Map() };
   #|   const host = state.hosts.get(hostId);
@@ -128,12 +144,12 @@ extern "js" fn lib_js_host_readdir_typed(
   #|     throw new Error('bit-git js host.readdirTyped(path) is required (returns [[name, d_type], ...] or null)');
   #|   }
   #|   const rows = host.readdirTyped(path);
-  #|   if (rows == null) return { $tag: 0 };
-  #|   return { $tag: 1, _0: Array.from(rows, ([name, kind]) => `${Number(kind)}:${name}`) };
+  #|   if (rows == null) return undefined;
+  #|   return Array.from(rows, ([name, kind]) => `${Number(kind)}:${name}`);
   #| }
 
 ///|
-extern "js" fn lib_js_host_stat(host_id : Int, path : String) -> Array[Int]? =
+extern "js" fn lib_js_host_stat(host_id : Int32, path : String) -> FixedArray[Int32]? =
   #| (hostId, path) => {
   #|   const state = globalThis.__bitGitJsState ??= { nextHostId: 1, hosts: new Map() };
   #|   const host = state.hosts.get(hostId);
@@ -142,12 +158,12 @@ extern "js" fn lib_js_host_stat(host_id : Int, path : String) -> Array[Int]? =
   #|     throw new Error('bit-git js host.stat(path) is required (returns [mode, size, seconds, nanoseconds] or null)');
   #|   }
   #|   const value = host.stat(path);
-  #|   if (value == null) return { $tag: 0 };
+  #|   if (value == null) return undefined;
   #|   const out = Array.isArray(value) && value.length === 4 ? value.map(Number) : null;
   #|   if (!out || !out.every(Number.isInteger)) {
   #|     throw new Error(`bit-git js host.stat(path) must return [mode, size, seconds, nanoseconds] or null: ${path}`);
   #|   }
-  #|   return { $tag: 1, _0: out };
+  #|   return out;
   #| }
 
 ///|
@@ -571,6 +587,7 @@ pub fn js_create_memory_host() -> Int32 {
 ///|
 #export_name("destroyHost")
 pub fn js_destroy_host(host_id : Int32) -> Unit {
+  js_clear_host_worktree_probe(host_id)
   lib_js_destroy_host(host_id)
 }
 

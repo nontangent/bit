@@ -81,7 +81,7 @@ test "v2: band-3 raises a protocol error with the message" {
     band(b'\x01', b"PACK"),
     band(b'\x03', b"upload-pack: not our ref\n"),
   ])
-  guard (try? parse_fetch_response_v2(data))
+  guard (try Ok(parse_fetch_response_v2(data)) catch { e => Err(e) })
     is Err(@bit.GitError::ProtocolError(msg)) else {
     fail("expected ProtocolError")
   }
@@ -115,7 +115,7 @@ test "v0: shallow lines are parsed alongside band-1 data" {
 ///|
 test "v0: band-3 raises a protocol error" {
   let data = concat([band(b'\x03', b"fatal: early EOF\n")])
-  guard (try? parse_fetch_response_v0(data))
+  guard (try Ok(parse_fetch_response_v0(data)) catch { e => Err(e) })
     is Err(@bit.GitError::ProtocolError(msg)) else {
     fail("expected ProtocolError")
   }
